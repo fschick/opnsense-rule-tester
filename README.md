@@ -50,6 +50,10 @@ pkg delete os-ruletester
 
 This is an independent project, not affiliated with or supported by the OPNsense project or Deciso B.V.
 
+## See also
+
+[opnsense-packet-tracer](https://github.com/matttmcfarland/opnsense-packet-tracer) answers the same question on the command line, in the style of the Cisco ASA `packet-tracer`. It also looks at existing connections and can check many connections in one run, for example after each rule change.
+
 ## Contributing
 
 Pull requests are welcome! So are [reports](https://github.com/fschick/opnsense-rule-tester/issues) about wrong results and other OPNsense versions. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to test and build.
