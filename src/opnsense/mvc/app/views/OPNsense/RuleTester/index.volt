@@ -4,6 +4,9 @@
     #ruletester_form .help-block:empty { display: none; }
     #ruletester_form .suggestions { position: relative; }
     #ruletester_form .suggestions .dropdown-menu { max-height: 300px; overflow-y: auto; }
+    /* Long rule names must not make the page wider. */
+    #ruletester_form .bootstrap-select .dropdown-menu { max-width: max(100%, min(700px, 100vw - 300px)); }
+    #ruletester_form .bootstrap-select .dropdown-menu li a { overflow: hidden; text-overflow: ellipsis; }
     /* Same columns in every result table, so that the badges line up. */
     #ruletester_result table { table-layout: fixed; }
     #ruletester_result col.kind { width: 110px; }
@@ -15,7 +18,8 @@
 
 <script>
 $(document).ready(function () {
-    const fields = ['source', 'destination', 'protocol', 'port', 'source_port', 'interface'];
+    const fields = ['source', 'destination', 'protocol', 'port', 'source_port', 'interface', 'rule'];
+    const selects = '#ruletester_protocol, #ruletester_interface, #ruletester_rule';
     const withoutPort = ['icmp', 'esp', 'gre'];
     const storageKey = 'ruletester';
     const historyKey = 'ruletester_history';
@@ -58,7 +62,9 @@ $(document).ready(function () {
             $('<td/>').append(
                 name,
                 rule.reasons.length ? reasons : '',
-                $('<small class="text-muted" style="word-break: break-word;"/>').text('@' + rule.number + ' ' + rule.text)
+                $('<small class="text-muted" style="word-break: break-word;"/>').text('@' + rule.number + ' ' + rule.text),
+                rule.variants > 1 ? $('<div class="text-muted small"/>').text(
+                    "{{ lang._('The closest of %s loaded pf rules for this rule') }}".replace('%s', rule.variants)) : ''
             )
         );
     }
@@ -86,12 +92,13 @@ $(document).ready(function () {
 
     const arrow = text => text.replace('->', '\u2192');
 
-    function showResults(results) {
+    function showResults(results, ruleProblem) {
         $('#ruletester_result').empty();
-        if (results[0].warnings.length) {
-            // The same for all results, as they concern the loaded rules
+        // The same for all results, as they concern the loaded rules
+        const warnings = (ruleProblem ? [ruleProblem] : []).concat(results[0].warnings);
+        if (warnings.length) {
             $('#ruletester_result').append($('<div class="alert alert-warning" style="margin: 15px;"/>')
-                .append(results[0].warnings.map(text => $('<div style="word-break: break-word;"/>').text(text))));
+                .append(warnings.map(text => $('<div style="word-break: break-word;"/>').text(text))));
         }
         results.forEach(function (data) {
             if (results.length > 1) {
@@ -120,6 +127,9 @@ $(document).ready(function () {
             } else {
                 body.append($('<tr/>').append($('<td colspan="3"/>').text("{{ lang._('No rule matches: pf passes the packet.') }}")));
             }
+            if (phase.tested) {
+                body.append(ruleRow("{{ lang._('Rule to test') }}", phase.tested));
+            }
             phase.uncertain.forEach(rule => body.append(ruleRow("{{ lang._('Uncertain') }}", rule)));
             phase.late.forEach(rule => body.append(ruleRow("{{ lang._('Too late') }}", rule)));
             phase.near.forEach(rule => body.append(ruleRow("{{ lang._('Near miss') }}", rule)));
@@ -145,9 +155,18 @@ $(document).ready(function () {
         $('#ruletester_box').show();
     }
 
-    ajaxGet('/api/ruletester/service/interfaces', {}, function (data) {
-        $.each(unescapeAll((data && data.interfaces) || {}), function (device, name) {
+    ajaxGet('/api/ruletester/service/options', {}, function (data) {
+        data = unescapeAll(data || {});
+        $.each(data.interfaces || {}, function (device, name) {
             $('#ruletester_interface').append($('<option/>').val(device).text(name + ' (' + device + ')'));
+        });
+        [["{{ lang._('Rules') }}", false], ["{{ lang._('Automatic rules') }}", true]].forEach(function ([label, automatic]) {
+            const rules = (data.rules || []).filter(rule => rule.automatic === automatic);
+            if (rules.length) {
+                $('#ruletester_rule').append($('<optgroup/>').attr('label', label).append(rules.map(rule =>
+                    $('<option/>').val(rule.id).text(rule.name + ' (' + rule.details
+                        + (rule.enabled ? '' : ", {{ lang._('disabled') }}") + ')'))));
+            }
         });
         restoreFields();
     });
@@ -233,7 +252,7 @@ $(document).ready(function () {
                 field.val(saved[name]);
             }
         });
-        $('#ruletester_protocol, #ruletester_interface').selectpicker('refresh');
+        $(selects).selectpicker('refresh');
         togglePorts();
     }
 
@@ -254,7 +273,7 @@ $(document).ready(function () {
 
     $('#ruletester_clear').click(function () {
         $('#ruletester_form')[0].reset();
-        $('#ruletester_protocol, #ruletester_interface').selectpicker('refresh');
+        $(selects).selectpicker('refresh');
         sessionStorage.removeItem(storageKey);
         togglePorts();
         clearErrors();
@@ -279,7 +298,7 @@ $(document).ready(function () {
             $('#ruletester_progress').removeClass('fa fa-spinner fa-pulse');
             if (status === 'success' && response.results) {
                 addToHistory(data);
-                showResults(response.results);
+                showResults(response.results, response.rule_problem);
             } else if (response && response.validations) {
                 $.each(response.validations, function (name, text) {
                     $('#ruletester_' + name + '_error').text(text).closest('tr').addClass('has-error');
@@ -338,6 +357,15 @@ $(document).ready(function () {
                             <option value="">{{ lang._('Automatic (by route)') }}</option>
                         </select>
                         <span class="help-block" id="ruletester_interface_error"></span>
+                    </td>
+                </tr>
+                <tr>
+                    <td><label for="ruletester_rule">{{ lang._('Rule to test') }}</label></td>
+                    <td>
+                        <select class="selectpicker" id="ruletester_rule" data-live-search="true" data-size="10">
+                            <option value="">{{ lang._('None (optional)') }}</option>
+                        </select>
+                        <span class="help-block" id="ruletester_rule_error"></span>
                     </td>
                 </tr>
                 <tr>

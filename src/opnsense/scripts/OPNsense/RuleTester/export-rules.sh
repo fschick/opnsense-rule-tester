@@ -12,10 +12,11 @@ echo "##VERSION"
 opnsense-version -a
 echo "##TESTEDVERSION"
 sed -n 's/.*"product_abi": "\([^"]*\)".*/\1/p' /usr/local/opnsense/version/ruletester 2>/dev/null
+# -P: ports as numbers, because a name can stand for several ports ("http-alt": 591 and 8080)
 echo "##RULES"
-required pfctl -sr
+required pfctl -P -sr
 echo "##NAT"
-required pfctl -sn
+required pfctl -P -sn
 echo "##DESCRIPTIONS"
 sed -n 's/.*label "\([^"]*\)".*# *\(.*\)$/\1|\2/p' /tmp/rules.debug 2>/dev/null
 echo "##NATDESCRIPTIONS"
@@ -23,7 +24,7 @@ echo "##NATDESCRIPTIONS"
 # so that its text can be matched with the loaded rules.
 grep -E '^(no )?(nat|rdr|binat) .* # ' /tmp/rules.debug 2>/dev/null |
 while read -r line; do
-    { grep -E '^[A-Za-z0-9_]+ *= *"' /tmp/rules.debug; echo "$line"; } | pfctl -nvf - 2>/dev/null |
+    { grep -E '^[A-Za-z0-9_]+ *= *"' /tmp/rules.debug; echo "$line"; } | pfctl -P -nvf - 2>/dev/null |
         grep -E '^(no )?(nat|rdr|binat) ' | while read -r rule; do echo "$rule # ${line#* # }"; done
 done
 echo "##ALIASES"
@@ -40,8 +41,6 @@ required ifconfig
 echo "##ROUTES"
 required netstat -rnW -f inet
 required netstat -rnW -f inet6
-echo "##SERVICES"
-grep -v '^#' /etc/services
 { pfctl -sT; pfctl -sr | grep -o '<[^>]*>' | tr -d '<>'; } 2>/dev/null | sort -u |
 while read -r table; do
     # A table that cannot be read is left out: that is not the same as an empty one.

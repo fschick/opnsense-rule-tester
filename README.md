@@ -33,6 +33,7 @@ pkg delete os-ruletester
 
 - **The rule that decides**, with a link to its settings, for the way into the firewall and the way out.
 - **Near misses** with the reason: wrong interface, port or protocol, swapped source and destination, an empty alias, a rule that comes too late, and more.
+- **Why doesn't my rule work?** Select it as **Rule to test** to see every condition that fails, the rule that comes first, or that it is disabled or not applied yet.
 - **NAT included**: port forwards, one-to-one and source NAT are applied before the filter rules, as the firewall does it.
 - **The rules that are really loaded**, not only those in the settings. This also reveals an alias that is filled in the web interface but empty on the firewall.
 - TCP, UDP, ICMP (ping), ESP and GRE, for IPv4 and IPv6.

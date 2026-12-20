@@ -25,6 +25,7 @@ PING_TYPES = {None, "echoreq", "8", "128"}
 RANDOM_PORT = 50000  # stands for any port a client or source NAT picks
 MAX_POOL = 16  # addresses of a NAT pool to try
 MAX_NEAR = 5  # near misses to show
+MAX_REASONS = 10  # reasons to show for the rule to test
 # pf tables that are empty in normal operation.
 SYSTEM_TABLES = {"sshlockout", "virusprot"}
 
@@ -91,12 +92,6 @@ class Firewall:
         for line in sections.get("ALIASES", []):
             name, kind, enabled, count = line.split("|")
             self.aliases[name] = (kind, enabled == "1", int(count))
-        self.services = {}
-        for line in sections.get("SERVICES", []):
-            words = line.split("#")[0].split()
-            if len(words) >= 2 and "/" in words[1]:
-                for name in [words[0], *words[2:]]:
-                    self.services.setdefault(name, int(words[1].split("/")[0]))
         self.descriptions = dict(
             line.split("|", 1) for line in sections.get("DESCRIPTIONS", []) if "|" in line)
         self.version = "".join(sections.get("VERSION", []))
@@ -444,14 +439,11 @@ class Matcher:
     def _number(self, text):
         if text.isdigit():
             return int(text)
-        if text in self.firewall.services:
-            return self.firewall.services[text]
-        raise Unknown(f"unknown port name {text}")
+        raise Unknown(f"port {text} is not supported")
 
-    def _port_text(self, wanted):
-        """Readable condition with numbers, as pfctl prints names such as "snpp" for 444."""
-        words = [str(self.firewall.services.get(word, word)) for word in wanted]
-        return " ".join(words[1:] if words[0] == "=" else words)
+    @staticmethod
+    def _port_text(wanted):
+        return " ".join(wanted[1:] if wanted[0] == "=" else wanted)
 
     def _port(self, wanted, port):
         if wanted is None:
@@ -714,6 +706,16 @@ def is_near_miss(matcher, rule, failed, packet):
     return named > 0 and len(failed) <= named
 
 
+def explain_nat(matcher, rule, packet, original, direction, interface):
+    """The reason if the rule only matches the packet before NAT, otherwise None."""
+    if packet == original or not (rule.source if direction == "out" else rule.target) \
+            or matcher.check(rule, original, direction, interface) != ([], []):
+        return None
+    before, after = ((original.source, packet.source) if direction == "out" else
+                     (_endpoint(original), _endpoint(packet)))
+    return f"NAT comes first: the rule matches {before}, but filter rules see {after}"
+
+
 def run_phase(firewall, packet, direction, interface):
     """NAT first, then the filter rules on the translated packet."""
     nat = translate(firewall, packet, direction, interface)
@@ -737,13 +739,9 @@ def evaluate(firewall, packet, direction, interface, original):
             continue
         failed, unknown = matcher.check(rule, packet, direction, interface)
         if failed:
-            if packet != original and matcher.check(rule, original, direction,
-                                                    interface) == ([], []) \
-                    and (rule.source if direction == "out" else rule.target):
-                before, after = ((original.source, packet.source) if direction == "out" else
-                                 (_endpoint(original), _endpoint(packet)))
-                phase.near.append((rule, [
-                    f"NAT comes first: the rule matches {before}, but filter rules see {after}"]))
+            nat_reason = explain_nat(matcher, rule, packet, original, direction, interface)
+            if nat_reason:
+                phase.near.append((rule, [nat_reason]))
             elif not unknown and is_near_miss(matcher, rule, failed, packet):
                 reasons = list(matcher.explain(rule, packet, direction, interface, failed))
                 phase.near.append((rule, reasons))
@@ -768,6 +766,63 @@ def evaluate(firewall, packet, direction, interface, original):
         and (rule.quick or not phase.rule
              or (not phase.rule.quick and rule.number > phase.rule.number))]
     return phase
+
+
+@dataclass
+class TestedRule:
+    """Why the rule the user asked about does or does not decide."""
+    rule: Rule  # OPNsense can create several pf rules from one rule: this is the closest one
+    variants: int
+    reasons: list
+    other_direction: bool
+
+
+def examine(firewall, phase, label):
+    """Explain the rule with this label for one phase, None if it is not loaded."""
+    matcher, packet = Matcher(firewall), phase.translated
+    variants = [(rule, *matcher.check(rule, packet, phase.direction, phase.interface))
+                for rule in firewall.rules if rule.label == label and rule.action in ("pass", "block")]
+    if not variants:
+        return None
+    rule, failed, unknown = min(variants, key=lambda item: (
+        item[0] is not phase.rule, len(item[1]), len(item[2]), item[0].number))
+    result = TestedRule(rule, len(variants), [], "direction" in failed)
+    if phase.nat.rule and phase.nat.rule.skips_filter:
+        result.reasons = ["not used: the NAT rule passes the packet, filter rules are skipped"]
+        return result
+    if rule is phase.rule:
+        result.reasons = ["this rule decides"]
+        return result
+
+    if result.other_direction:
+        result.reasons = list(matcher.explain(rule, packet, phase.direction, phase.interface,
+                                              ["direction"]))
+        return result
+
+    nat_reasons = [explain_nat(matcher, item[0], packet, phase.packet, phase.direction, phase.interface)
+                   for item in variants]
+    if failed and any(nat_reasons):
+        position = next(i for i, reason in enumerate(nat_reasons) if reason)
+        rule, _, unknown = variants[position]
+        result.rule, result.reasons = rule, [nat_reasons[position]]
+    elif failed:
+        # Variants that fail in the same way differ only in a value, such as the interface.
+        reasons = dict.fromkeys(
+            reason for other, other_failed, _ in variants if other_failed == failed
+            for reason in matcher.explain(other, packet, phase.direction, phase.interface, failed))
+        result.reasons = list(reasons)[:MAX_REASONS]
+        if len(reasons) > MAX_REASONS:
+            result.reasons.append(f"{len(reasons) - MAX_REASONS} more")
+    result.reasons += [f"uncertain: {reason}" for reason in unknown]
+
+    decider = phase.rule
+    if decider and decider.quick and decider.number < rule.number:
+        result.reasons.append(f'order: rule {decider.number} "{firewall.describe(decider)}" '
+                              "comes first and decides")
+    elif decider and not failed and not unknown:
+        result.reasons.append(f'order: the rule matches, but it is not a "quick" rule, so the later '
+                              f'rule {decider.number} "{firewall.describe(decider)}" decides')
+    return result
 
 
 def _endpoint(packet):
@@ -841,7 +896,7 @@ def simulate(firewall, packet, in_interface):
     return phases, notes
 
 
-def summarize(firewall, packet, phases, notes):
+def summarize(firewall, packet, phases, notes, rule_to_test=""):
     """Return the result as plain data."""
     def describe(rule, reasons=()):
         return {"number": rule.number, "action": rule.action, "label": rule.label,
@@ -887,7 +942,11 @@ def summarize(firewall, packet, phases, notes):
         result = "BLOCK" if any(phase.action == "block" for phase in phases) else "PASS"
     summary = {"packet": str(packet), "result": result, "phases": [], "notes": notes,
                "warnings": warnings}
-    for phase in phases:
+    tested = [examine(firewall, phase, rule_to_test) if rule_to_test else None for phase in phases]
+    if any(item and not item.other_direction for item in tested):
+        # A rule for one direction needs no explanation for the other one.
+        tested = [None if item and item.other_direction else item for item in tested]
+    for phase, examined in zip(phases, tested):
         decided = phase.rule.number if phase.rule and phase.rule.quick else None
         late = [describe(rule, [f"order: it comes after rule {decided}"])
                 for rule in phase.shadowed if rule.action == "pass" and phase.action == "block"]
@@ -896,13 +955,19 @@ def summarize(firewall, packet, phases, notes):
             if decided is not None and rule.number > decided:
                 reasons = [*reasons, f"order: it comes after rule {decided}"]
             near.append(describe(rule, reasons))
+        uncertain = [describe(rule, reasons) for rule, reasons in phase.uncertain]
+        if examined:  # its own row says it all
+            late, near, uncertain = ([rule for rule in rules if rule["label"] != rule_to_test]
+                                     for rules in (late, near, uncertain))
         summary["phases"].append({
             "direction": phase.direction,
             "interface": firewall.interface_name(phase.interface),
             "packet": str(phase.packet),
             "nat": describe_nat(phase),
             "rule": describe(phase.rule) if phase.rule else None,
-            "uncertain": [describe(rule, reasons) for rule, reasons in phase.uncertain],
+            "tested": describe(examined.rule, examined.reasons) | {"variants": examined.variants}
+            if examined else None,
+            "uncertain": uncertain,
             "late": late[:MAX_NEAR],
             "near": near[:MAX_NEAR],
             "hidden": max(len(late) - MAX_NEAR, 0) + max(len(near) - MAX_NEAR, 0),
@@ -926,11 +991,15 @@ def parse_packets(source, target, source_port, service):
     return [Packet(source, target, "icmp6" if names == "icmp" and source.version == 6 else names)]
 
 
-def run(rules, interface, source_port, source, target, service):
-    """Test a connection; an empty interface means: by route."""
+def run(rules, interface, source_port, source, target, service, rule_to_test=""):
+    """Test a connection; an empty interface means: by route.
+
+    rule_to_test is the label of a rule to explain in any case."""
     firewall = Firewall(rules)
-    return {"results": [summarize(firewall, packet, *simulate(firewall, packet, interface))
-                        for packet in parse_packets(source, target, source_port, service)]}
+    results = [summarize(firewall, packet, *simulate(firewall, packet, interface), rule_to_test)
+               for packet in parse_packets(source, target, source_port, service)]
+    loaded = not rule_to_test or any(rule.label == rule_to_test for rule in firewall.rules)
+    return {"results": results, "rule_loaded": loaded}
 
 
 def main():

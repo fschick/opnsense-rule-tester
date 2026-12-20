@@ -15,8 +15,8 @@ rule_tester = sys.modules["rule_tester"] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rule_tester)
 
 
-def run(args, rules=SAMPLE, interface="", source_port="50000"):
-    return rule_tester.run(rules, interface, source_port, *args.split())["results"]
+def run(args, rules=SAMPLE, interface="", source_port="50000", rule=""):
+    return rule_tester.run(rules, interface, source_port, *args.split(), rule)["results"]
 
 
 def as_lines(result):
@@ -223,6 +223,68 @@ class RuleTester(unittest.TestCase):
             run("2001:db8::1 2001:db8::2 tcp/443")
         with self.assertRaisesRegex(rule_tester.RuleTesterError, "completely"):
             run("10.1.40.62 10.1.10.30 tcp/443", rules=SAMPLE.replace("##END", ""))
+
+    def check_rule(self, args, rule, *expected, rules=SAMPLE):
+        """Compare the explanations for the rule to test in all phases."""
+        phases = [phase for result in run(args, rules=rules, rule=rule) for phase in result["phases"]]
+        self.assertEqual([phase["tested"] and phase["tested"]["reasons"] for phase in phases],
+                         list(expected))
+        for phase in phases:  # not listed twice
+            if phase["tested"]:
+                others = phase["uncertain"] + phase["late"] + phase["near"]
+                self.assertNotIn(rule, [other["label"] for other in others])
+        return [phase["tested"] for phase in phases if phase["tested"]]
+
+    def test_rule_decides(self):
+        self.check_rule("10.1.20.11 198.51.100.1 tcp/443", "pc", ["this rule decides"], None)
+
+    def test_rule_does_not_match(self):
+        # Far too different for a near miss: all reasons are listed.
+        self.check_rule("10.1.40.62 10.1.10.30 tcp/443", "dnstcp", [
+            "interface: rule is on IOT (opt1) [vlan10], packet is on SERVER (opt3) [vlan40]",
+            "destination: rule wants 10.1.40.53, packet has 10.1.10.30",
+            "destination port: rule wants 53, packet has 443",
+            'order: rule 11 "nolan" comes first and decides'])
+
+    def test_rule_is_too_late(self):
+        self.check_rule("10.1.40.63 10.1.10.30 tcp/443", "late",
+                        ['order: rule 11 "nolan" comes first and decides'])
+
+    def test_rule_is_not_quick(self):
+        self.check_rule("10.1.20.11 198.51.100.1 tcp/443", "deny", [
+            'order: the rule matches, but it is not a "quick" rule, so the later rule 14 "pc" decides'],
+            None)
+
+    def test_rule_and_nat(self):
+        self.check_rule("198.51.100.1 203.0.113.11 tcp/443", "wanaddress", [
+            "NAT comes first: the rule matches 203.0.113.11:443, but filter rules see 10.1.40.11:443"])
+        self.check_rule("198.51.100.1 203.0.113.12 tcp/8000", "deny", [
+            "not used: the NAT rule passes the packet, filter rules are skipped"], None)
+
+    def test_rule_is_uncertain(self):
+        self.check_rule("10.1.40.70 198.51.100.1 tcp/8000", "unknown",
+                        ["uncertain: table <missing> does not exist"], None)
+
+    def test_rule_for_the_other_direction(self):
+        self.check_rule("10.1.20.11 198.51.100.1 tcp/443", "outany", None, ["this rule decides"])
+        self.check_rule("10.1.40.62 10.1.10.30 tcp/443", "outany",
+                        ["direction: rule is for out, packet goes in"])
+
+    def test_rule_with_several_variants(self):
+        line = next(text for text in SAMPLE.splitlines() if 'label "dnstcp"' in text)
+        variants = [line, line.replace("vlan10", "vlan20"), line.replace("inet ", "inet6 ")
+                    .replace("10.1.40.53", "2001:db8::53")]
+        rules = SAMPLE.replace(line, "\n".join(variants))
+        tested, = self.check_rule("10.1.40.62 10.1.40.53 tcp/53", "dnstcp", [
+            "interface: rule is on IOT (opt1) [vlan10], packet is on SERVER (opt3) [vlan40]",
+            "interface: rule is on vlan20, packet is on SERVER (opt3) [vlan40]",
+            'order: rule 11 "nolan" comes first and decides'], rules=rules)
+        self.assertEqual(tested["variants"], 3)
+
+    def test_rule_is_not_loaded(self):
+        result = rule_tester.run(SAMPLE, "", "50000", "10.1.20.11", "198.51.100.1", "tcp/443", "gone")
+        self.assertFalse(result["rule_loaded"])
+        self.assertIsNone(result["results"][0]["phases"][0]["tested"])
 
 
 if __name__ == "__main__":
