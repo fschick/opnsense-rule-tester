@@ -1,0 +1,9 @@
+<acl>
+    <page-diagnostics-ruletester>
+        <name>Diagnostics: Firewall rule tester</name>
+        <patterns>
+            <pattern>ui/ruletester/*</pattern>
+            <pattern>api/ruletester/*</pattern>
+        </patterns>
+    </page-diagnostics-ruletester>
+</acl>

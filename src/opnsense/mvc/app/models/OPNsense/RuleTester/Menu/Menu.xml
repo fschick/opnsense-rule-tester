@@ -1,0 +1,7 @@
+<menu>
+    <Firewall>
+        <Diagnostics>
+            <RuleTester VisibleName="Rule Tester" url="/ui/ruletester"/>
+        </Diagnostics>
+    </Firewall>
+</menu>

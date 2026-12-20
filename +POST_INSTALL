@@ -1,0 +1,6 @@
+if [ "$(opnsense-version -a)" != "%%PLUGIN_ABI%%" ]; then
+    echo "WARNING: this plugin was only tested with OPNsense %%PLUGIN_ABI%%, results can be wrong here."
+fi
+# New configd action, menu and permission caches
+if [ -f /usr/local/etc/rc.d/configd ]; then /usr/local/etc/rc.d/configd restart; fi
+if [ -f /usr/local/etc/rc.configure_plugins ]; then /usr/local/etc/rc.configure_plugins POST_INSTALL; fi

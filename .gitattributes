@@ -1,0 +1,2 @@
+# The files run on FreeBSD: no CRLF, also when checked out on Windows.
+* text=auto eol=lf
