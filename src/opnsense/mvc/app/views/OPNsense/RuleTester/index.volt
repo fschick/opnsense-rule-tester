@@ -10,10 +10,10 @@
     /* Same columns in every result table, so that the badges line up. */
     #ruletester_result table { table-layout: fixed; }
     #ruletester_result col.kind { width: 110px; }
-    #ruletester_result col.action { width: 80px; }
+    #ruletester_result col.action { width: 95px; }
     #ruletester_result .service { margin: 0; padding: 15px 8px 5px; }
     #ruletester_result .connection { float: right; font-weight: normal; }
-    #ruletester_result td .label { display: inline-block; width: 60px; text-align: center; }
+    #ruletester_result td .label { display: inline-block; width: 75px; padding-left: 0; padding-right: 0; text-align: center; }
 </style>
 
 <script>
@@ -28,8 +28,8 @@ $(document).ready(function () {
     const historyLists = {source: 'address', destination: 'address', port: 'port', source_port: 'source_port'};
     const colors = {PASS: 'success', BLOCK: 'danger', UNCERTAIN: 'warning', pass: 'success', block: 'danger'};
 
-    function badge(text) {
-        return $('<span class="label"/>').addClass('label-' + (colors[text] || 'default')).text(text.toUpperCase());
+    function badge(text, color = colors[text]) {
+        return $('<span class="label"/>').addClass('label-' + color).text(text.toUpperCase());
     }
 
     // The API escapes "<", ">" and "&" in its answers. Undo that here, because all values
@@ -44,7 +44,18 @@ $(document).ready(function () {
         return value;
     }
 
-    function ruleRow(title, rule) {
+    // Only the rule that decides shows its action in color: the others have no effect.
+    function outcomeBadge(rule) {
+        const texts = {
+            'no match': "{{ lang._('no match') }}",
+            'not used': "{{ lang._('not used') }}",
+            'uncertain': "{{ lang._('uncertain') }}"
+        };
+        return rule.outcome === 'decides' ? badge(rule.action)
+            : badge(texts[rule.outcome], rule.outcome === 'uncertain' ? 'warning' : 'default');
+    }
+
+    function ruleRow(title, rule, label) {
         const name = $('<div/>').append($('<strong/>').text(rule.description), ' ');
         if (rule.page) {
             name.append($('<a/>')
@@ -58,7 +69,7 @@ $(document).ready(function () {
         rule.reasons.forEach(reason => reasons.append($('<li/>').text(reason)));
         return $('<tr/>').append(
             $('<td/>').text(title),
-            $('<td/>').append(badge(rule.action)),
+            $('<td/>').append(label),
             $('<td/>').append(
                 name,
                 rule.reasons.length ? reasons : '',
@@ -123,16 +134,16 @@ $(document).ready(function () {
             if (phase.nat.skips_filter) {
                 body.append($('<tr/>').append($('<td colspan="3"/>').text("{{ lang._('The NAT rule passes the packet, filter rules are skipped.') }}")));
             } else if (phase.rule) {
-                body.append(ruleRow("{{ lang._('Decides') }}", phase.rule));
+                body.append(ruleRow("{{ lang._('Decides') }}", phase.rule, badge(phase.rule.action)));
             } else {
                 body.append($('<tr/>').append($('<td colspan="3"/>').text("{{ lang._('No rule matches: pf passes the packet.') }}")));
             }
             if (phase.tested) {
-                body.append(ruleRow("{{ lang._('Rule to test') }}", phase.tested));
+                body.append(ruleRow("{{ lang._('Rule to test') }}", phase.tested, outcomeBadge(phase.tested)));
             }
-            phase.uncertain.forEach(rule => body.append(ruleRow("{{ lang._('Uncertain') }}", rule)));
-            phase.late.forEach(rule => body.append(ruleRow("{{ lang._('Too late') }}", rule)));
-            phase.near.forEach(rule => body.append(ruleRow("{{ lang._('Near miss') }}", rule)));
+            phase.uncertain.forEach(rule => body.append(ruleRow("{{ lang._('Uncertain') }}", rule, badge(rule.action, 'warning'))));
+            phase.late.forEach(rule => body.append(ruleRow("{{ lang._('Too late') }}", rule, badge(rule.action, 'default'))));
+            phase.near.forEach(rule => body.append(ruleRow("{{ lang._('Near miss') }}", rule, badge(rule.action, 'default'))));
             if (phase.hidden) {
                 body.append($('<tr/>').append($('<td colspan="3" class="text-muted"/>')
                     .text(phase.hidden + " {{ lang._('more not shown') }}")));

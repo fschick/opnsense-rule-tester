@@ -331,6 +331,19 @@ class RuleTester(unittest.TestCase):
         self.assertFalse(result["rule_loaded"])
         self.assertIsNone(result["results"][0]["phases"][0]["tested"])
 
+    def test_rule_outcome(self):
+        for args, rule, outcome in (
+                ("10.1.20.11 198.51.100.1 tcp/443", "pc", "decides"),
+                ("10.1.40.62 10.1.10.30 tcp/443", "dnstcp", "no match"),
+                ("198.51.100.1 203.0.113.11 tcp/443", "wanaddress", "no match"),  # because of NAT
+                ("10.1.40.62 10.1.10.30 tcp/443", "outany", "no match"),  # other direction
+                ("10.1.40.63 10.1.10.30 tcp/443", "late", "not used"),
+                ("10.1.20.11 198.51.100.1 tcp/443", "deny", "not used"),
+                ("198.51.100.1 203.0.113.12 tcp/8000", "deny", "not used"),
+                ("10.1.40.70 198.51.100.1 tcp/8000", "unknown", "uncertain")):
+            with self.subTest(rule=rule, args=args):
+                self.assertEqual(run(args, rule=rule)[0]["phases"][0]["tested"]["outcome"], outcome)
+
 
 if __name__ == "__main__":
     unittest.main()

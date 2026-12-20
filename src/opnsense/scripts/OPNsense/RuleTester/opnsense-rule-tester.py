@@ -781,6 +781,7 @@ class TestedRule:
     variants: int
     reasons: list
     other_direction: bool
+    outcome: str = "no match"  # or "decides", "not used" (matches, but has no effect), "uncertain"
 
 
 def examine(firewall, phase, label):
@@ -794,10 +795,11 @@ def examine(firewall, phase, label):
         item[0] is not phase.rule, len(item[1]), len(item[2]), item[0].number))
     result = TestedRule(rule, len(variants), [], "direction" in failed)
     if phase.nat.rule and phase.nat.rule.skips_filter:
+        result.outcome = "not used"
         result.reasons = ["not used: the NAT rule passes the packet, filter rules are skipped"]
         return result
     if rule is phase.rule:
-        result.reasons = ["this rule decides"]
+        result.outcome, result.reasons = "decides", ["this rule decides"]
         return result
 
     if result.other_direction:
@@ -819,6 +821,8 @@ def examine(firewall, phase, label):
         result.reasons = list(reasons)[:MAX_REASONS]
         if len(reasons) > MAX_REASONS:
             result.reasons.append(f"{len(reasons) - MAX_REASONS} more")
+    if not failed:
+        result.outcome = "uncertain" if unknown else "not used"
     result.reasons += [f"uncertain: {reason}" for reason in unknown]
 
     decider = phase.rule
@@ -996,8 +1000,8 @@ def summarize(firewall, packet, phases, notes, rule_to_test=""):
             "packet": str(phase.packet),
             "nat": describe_nat(phase),
             "rule": describe(phase.rule) if phase.rule else None,
-            "tested": describe(examined.rule, examined.reasons) | {"variants": examined.variants}
-            if examined else None,
+            "tested": describe(examined.rule, examined.reasons) | {
+                "variants": examined.variants, "outcome": examined.outcome} if examined else None,
             "uncertain": uncertain,
             "late": late[:MAX_NEAR],
             "near": near[:MAX_NEAR],

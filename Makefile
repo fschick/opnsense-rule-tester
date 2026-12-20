@@ -1,7 +1,7 @@
 # Builds the package with the tools of OPNsense itself: run "make package" there as root,
 # or use build.sh from another machine.
 PLUGIN_NAME=		ruletester
-PLUGIN_VERSION=		0.2.1
+PLUGIN_VERSION=		0.2.2
 PLUGIN_COMMENT=		OPNsense Rule Tester: which rule passes or blocks a connection
 PLUGIN_WWW=		https://github.com/fschick/opnsense-rule-tester
 PLUGIN_MAINTAINER=	N/A
