@@ -61,14 +61,18 @@ class ServiceController extends ApiControllerBase
         if (!is_array($result)) {
             return ['error' => gettext('The rule tester failed, see System: Log Files: Backend.')];
         }
-        return $this->markRulesWithPage($result);
+        return $this->addRulePages($result);
     }
 
     /**
-     * Tell for each rule whether firewall_rule_lookup.php can open a settings page for it.
+     * Add the address of the settings page to each rule, null if it has none.
      */
-    private function markRulesWithPage($result)
+    private function addRulePages($result)
     {
+        // Updates of OPNsense 26.7 replaced the first address by the second one.
+        $lookup = file_exists('/usr/local/www/firewall_rule_lookup.php')
+            ? '/firewall_rule_lookup.php?rid='
+            : '/ui/diagnostics/firewall/rule_lookup?rid=';
         $pages = [];
         $automatic = json_decode((new Backend())->configdRun('filter list non_mvc_rules') ?? '', true);
         foreach (is_array($automatic) ? $automatic : [] as $rule) {
@@ -76,18 +80,19 @@ class ServiceController extends ApiControllerBase
                 $pages[$rule['uuid']] = true;
             }
         }
-        $mark = function ($rule) use ($pages) {
+        $addPage = function ($rule) use ($pages, $lookup) {
             // Rules from Firewall: Rules have their UUID as label.
             $isUuid = preg_match('/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/', $rule['label']) === 1;
-            return $rule + ['has_page' => $isUuid || isset($pages[$rule['label']])];
+            $hasPage = $isUuid || isset($pages[$rule['label']]);
+            return $rule + ['page' => $hasPage ? $lookup . rawurlencode($rule['label']) : null];
         };
         foreach ($result['results'] ?? [] as $n => $single) {
             foreach ($single['phases'] as $i => $phase) {
                 if (!empty($phase['rule'])) {
-                    $phase['rule'] = $mark($phase['rule']);
+                    $phase['rule'] = $addPage($phase['rule']);
                 }
                 foreach (['uncertain', 'late', 'near'] as $key) {
-                    $phase[$key] = array_map($mark, $phase[$key]);
+                    $phase[$key] = array_map($addPage, $phase[$key]);
                 }
                 $result['results'][$n]['phases'][$i] = $phase;
             }

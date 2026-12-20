@@ -42,9 +42,9 @@ $(document).ready(function () {
 
     function ruleRow(title, rule) {
         const name = $('<div/>').append($('<strong/>').text(rule.description), ' ');
-        if (rule.has_page) {
+        if (rule.page) {
             name.append($('<a/>')
-                .attr('href', '/firewall_rule_lookup.php?rid=' + encodeURIComponent(rule.label))
+                .attr('href', rule.page)
                 .attr('title', "{{ lang._('Open rule') }}")
                 .append('<i class="fa fa-external-link fa-fw"/>'));
         } else {

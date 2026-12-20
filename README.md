@@ -9,13 +9,25 @@ Why is this connection blocked? Enter source, destination and port, and see whic
 1. Open a root shell on your firewall, by SSH or with option 8 of the console menu, and install the plugin:
 
    ```sh
-   pkg add https://github.com/fschick/opnsense-rule-tester/releases/latest/download/os-ruletester.pkg
+   pkg add -f https://github.com/fschick/opnsense-rule-tester/releases/latest/download/os-ruletester.pkg
+   /usr/local/opnsense/scripts/firmware/register.php install os-ruletester
    ```
+
+   The second command adds the plugin to the plugin list in the OPNsense configuration. Without it the plugin works too, but is listed as "misconfigured".
 
 2. Reload the web interface and open **Firewall > Diagnostics > Rule Tester**.
 3. Enter a connection and click **Test**.
 
-That's it. The plugin only reads: it sends no packets and changes no rules or settings. If you don't like it, `pkg delete os-ruletester` removes it.
+That's it. The plugin only reads: it sends no packets and changes no rules or settings.
+
+**Update:** run the first command again. You don't have to remove the old version, but the `-f` is needed.
+
+**Remove:**
+
+```sh
+pkg delete os-ruletester
+/usr/local/opnsense/scripts/firmware/register.php remove os-ruletester
+```
 
 ## What you get
 
@@ -31,8 +43,7 @@ That's it. The plugin only reads: it sends no packets and changes no rules or se
 - **It is made for OPNsense 26.7** and only tested there (amd64). On other versions it shows a warning. If it finds a rule it does not understand, it says "uncertain" instead of guessing.
 - It tests the first packet of a new connection. Existing connections and anchors, such as the captive portal, are not considered.
 - Incoming one-to-one NAT, address pools, reflection, ESP and GRE were only tested with made-up rules, NPTv6 and most IPv6 cases not at all.
-- **OPNsense lists the plugin as "misconfigured"** under **System > Firmware > Plugins**. It works anyway: `pkg add` just doesn't add it to the plugin list in the OPNsense configuration. To add it, run `/usr/local/opnsense/scripts/firmware/register.php install os-ruletester`. It is then listed as "orphaned", which is correct and harmless: the plugin doesn't come from an OPNsense repository. If you did that and later remove the plugin, run the same command with `remove` instead of `install` afterwards, or it is listed as "missing".
-- Updates are manual: run `pkg delete os-ruletester`, then the install command again.
+- **System > Firmware > Plugins** lists the plugin as "orphaned". That is correct and harmless: it doesn't come from an OPNsense repository, so OPNsense offers no updates for it.
 - Users other than administrators need the privilege "Diagnostics: Firewall rule tester".
 
 This is an independent project, not affiliated with or supported by the OPNsense project or Deciso B.V.
