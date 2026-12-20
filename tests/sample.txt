@@ -1,0 +1,101 @@
+##RULES
+scrub in all fragment reassemble
+block drop in log on ! vlan40 inet from 10.1.40.0/24 to any
+block drop in log inet all label "deny" ridentifier 1
+block drop in log quick inet6 all label "noipv6"
+pass out log inet all flags S/SA keep state allow-opts label "outany"
+block drop in log quick inet proto tcp from <sshlockout> to (self) port = ssh label "lockout"
+anchor "captiveportal_*" all
+pass in quick on LOCALNETS inet proto udp from any to (self) port = domain keep state label "dns"
+pass in quick on vlan10 inet proto tcp from 10.1.40.62 to 10.1.10.30 port = https flags S/SA keep state label "wrongif"
+pass in quick on vlan40 inet proto tcp from 10.1.40.62 port = https to <web> port = https flags S/SA keep state label "wrongsport"
+pass in quick on vlan40 inet proto tcp from 10.1.40.70 to <missing> port 8000:8100 flags S/SA keep state label "unknown"
+pass in quick on vlan40 route-to (igb0 203.0.113.1) inet from 10.1.40.71 to any flags S/SA keep state label "gw"
+block return-icmp(port-unr, port-unr) in log quick on vlan40 inet from any to <private> label "nolan"
+pass in quick on vlan40 inet proto tcp from 10.1.40.63 to 10.1.10.30 port = https flags S/SA keep state (max-src-conn 5, overload <virusprot>) label "late"
+pass in quick on vlan40 inet from (vlan40:network) to ! <private> flags S/SA keep state label "internet"
+pass in quick on vlan20 inet from 10.1.20.0/24 to any flags S/SA keep state label "pc"
+block drop in log quick inet proto icmp from 10.1.10.30 to any tagged LIMITED label "ping"
+pass in quick on vlan10 inet proto icmp all keep state label "icmpok"
+pass in quick on vlan10 inet proto tcp from any to <empty> flags S/SA keep state label "emptydst"
+pass in quick on vlan10 inet proto tcp from 10.1.40.62 to 10.1.10.30 port = ssh flags S/SA keep state label "swapped"
+block drop in quick on vlan20 inet proto udp from 10.1.20.11 to 10.1.10.30 label "blockudp"
+pass in quick on vlan10 inet6 proto tcp from <web> to any flags S/SA keep state label "v6only"
+pass in quick on vlan10 inet proto tcp from <neighbour> to 10.1.40.62 port = ssh flags S/SA keep state label "typo"
+pass in quick on vlan10 inet proto tcp from <web> to 10.1.40.62 port = http flags S/SA keep state label "wrongport"
+pass in quick on vlan10 inet proto tcp from any to 10.1.40.53 port = domain flags S/SA keep state label "dnstcp"
+pass in quick on vlan10 inet proto esp from any to 10.1.40.54 keep state label "esp"
+pass in quick on vlan10 inet proto gre from any to 10.1.40.54 keep state label "gre"
+pass in quick on vlan40 inet proto icmp from 10.1.40.63 to 198.51.100.1 icmp-type echorep keep state label "pong"
+pass in quick on igb0 inet proto tcp from any to 10.1.40.10 port = 8443 flags S/SA keep state label "forwarded"
+pass in quick on igb0 inet proto tcp from any to 203.0.113.11 port = https flags S/SA keep state label "wanaddress"
+pass in quick on igb0 inet proto tcp from any to 10.1.40.21 flags S/SA keep state label "onetoone"
+pass in quick on igb0 inet proto tcp from any to 10.1.40.31 flags S/SA keep state label "firstofpool"
+block drop out quick on igb0 inet from 10.1.40.77 to any label "outblock"
+##NAT
+no nat proto carp all
+nat on igb0 inet from 10.1.40.0/24 to any -> (igb0:0) port 1024:65535
+rdr on igb0 inet proto tcp from any to 203.0.113.2 port = https -> 10.1.40.62
+rdr on igb0 inet proto tcp from any to 203.0.113.10 port = https -> 10.1.40.10 port 8443
+rdr on igb0 inet proto tcp from any to 203.0.113.11 port = https -> 10.1.40.11
+rdr pass on igb0 inet proto tcp from any to 203.0.113.12 port 8000:8010 -> 10.1.40.12 port 9000:9010
+no rdr on igb0 inet from 198.51.100.9 to 203.0.113.13
+rdr on igb0 inet proto tcp from any to 203.0.113.13 port = https -> 10.1.40.10 port 8443
+rdr on igb0 inet proto tcp from any to 203.0.113.14 port = https -> <pool> port 443 round-robin
+rdr on vlan20 inet proto tcp from any to 203.0.113.15 port = https -> 10.1.20.10
+rdr on igb0 inet proto tcp from any to 203.0.113.16 port = https -> <empty>
+binat on igb0 inet from 10.1.40.21 to any -> 203.0.113.21
+binat on igb0 inet from 10.1.30.0/24 to any -> 203.0.114.0/24
+##NATDESCRIPTIONS
+rdr on igb0 inet proto tcp from any to 203.0.113.10 port = https -> 10.1.40.10 port 8443 # Web # server
+##DESCRIPTIONS
+deny|Default deny / state violation rule
+wrongif|Proxy -> Web (on IoT)
+##ALIASES
+empty|networkgroup|1|2
+web|host|1|1
+##INTERFACES
+igb0: flags=8863<UP,BROADCAST> metric 0 mtu 1500
+	description: WAN (wan)
+	inet 203.0.113.2 netmask 0xffffff00 broadcast 203.0.113.255
+vlan10: flags=8863<UP> metric 0 mtu 1500
+	description: IOT (opt1)
+	inet 10.1.10.200 netmask 0xffffff00 broadcast 10.1.10.255
+	groups: vlan LOCALNETS
+vlan20: flags=8863<UP> metric 0 mtu 1500
+	inet 10.1.20.200 netmask 0xffffff00 broadcast 10.1.20.255
+	groups: vlan LOCALNETS
+vlan40: flags=8863<UP> metric 0 mtu 1500
+	description: SERVER (opt3)
+	inet 10.1.40.200 netmask 0xffffff00 broadcast 10.1.40.255
+	inet6 fe80::1%vlan40 prefixlen 64 scopeid 0x9
+	groups: vlan LOCALNETS
+##ROUTES
+Routing tables
+
+Internet:
+Destination        Gateway            Flags   Nhop#    Mtu      Netif Expire
+default            203.0.113.1        UGS         3   1500       igb0
+10.1.10.0/24    link#5             U           4   1500     vlan10
+10.1.10.200     link#4             UHS         5  16384        lo0
+10.1.20.0/24    link#6             U           6   1500     vlan20
+10.1.40.0/24    link#7             U           7   1500     vlan40
+##SERVICES
+https            443/tcp
+http             80/tcp
+domain           53/udp
+ssh              22/tcp
+##TABLE web
+   10.1.10.30
+##TABLE private
+   10.1.0.0/16
+   !10.1.10.40
+##TABLE empty
+##TABLE neighbour
+   10.1.10.31
+   10.1.10.20
+##TABLE pool
+   10.1.40.31
+   10.1.40.32
+##TABLE sshlockout
+##END

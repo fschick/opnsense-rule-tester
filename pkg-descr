@@ -1,0 +1,7 @@
+OPNsense Rule Tester simulates a new connection against the firewall
+rules that are loaded right now, and shows which rule passes or blocks it
+and which rules only just fail to match. NAT is taken into account. No
+packet is sent and no setting is changed.
+
+This is an experimental, AI-generated third-party plugin. It is not
+supported by the OPNsense project.
