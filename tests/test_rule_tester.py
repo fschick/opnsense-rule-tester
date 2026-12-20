@@ -220,9 +220,54 @@ class RuleTester(unittest.TestCase):
 
     def test_errors(self):
         with self.assertRaisesRegex(rule_tester.RuleTesterError, "no route to 2001:db8::1"):
-            run("2001:db8::1 2001:db8::2 tcp/443")
+            run("2001:db8::1 2001:db8::2 tcp/443", rules=SAMPLE.replace("default            2001", "old 2001"))
         with self.assertRaisesRegex(rule_tester.RuleTesterError, "completely"):
             run("10.1.40.62 10.1.10.30 tcp/443", rules=SAMPLE.replace("##END", ""))
+
+    def test_ipv6(self):
+        self.check("2001:db8:20::5 2001:db8:99::1 tcp/443", PASS,
+                   'in vlan20: 2001:db8:20::5 -> 2001:db8:99::1, TCP 443\nDecides: pass rule 32 "pc6"',
+                   "out WAN (wan) [igb0]")
+        self.check("2001:db8:99::1 2001:db8:20::11 tcp/443", PASS, 'rule 34 "web6"')
+        self.check("2001:db8:99::1 2001:db8:20::11 tcp/80", BLOCK,
+                   "destination port: rule wants 443, packet has 80")
+        self.check("2001:db8:99::1 2001:db8:20::22 tcp/22", PASS, 'rule 35 "ssh6"')
+        self.check("2001:db8:99::1 2001:db8:20::66 tcp/22", BLOCK)  # excluded in the alias
+        self.check("2001:db8:99::1 2001:db8:20::11 icmp", PASS, 'rule 39 "ping6"')
+
+    def test_ipv6_nat(self):
+        self.check("2001:db8:99::1 2001:db8:f::2 tcp/443", PASS, 'rule 36 "forwarded6"',
+                   "destination [2001:db8:f::2]:443 -> [fd00:40::11]:443")
+        # The first address of the interface is link-local, which pf does not use here.
+        self.check("fd00:40::5 2001:db8:99::1 tcp/443", PASS, "source fd00:40::5 -> 2001:db8:f::2")
+        self.check("fd00:41::5 2001:db8:99::1 tcp/443", PASS, "source fd00:41::5 -> 2001:db8:41::5")
+        self.check("2001:db8:99::1 2001:db8:41::5 tcp/443", BLOCK,
+                   "destination [2001:db8:41::5]:443 -> [fd00:41::5]:443")
+
+    def test_ipv6_link_local(self):
+        with self.assertRaisesRegex(rule_tester.RuleTesterError, "select the incoming interface"):
+            run("fe80::5 2001:db8:20::1 tcp/443")
+        self.assertEqual(self.phases("fe80::5 2001:db8:20::1 tcp/443", "vlan20"), [("in", "pc6")])
+        for target, note in (("2001:db8:99::1", "fe80::5 is a link-local address"),
+                             ("fe80::6", "fe80::5 is a link-local address"),
+                             ("ff02::1", "ff02::1 is a multicast address")):
+            self.assertEqual(self.phases(f"fe80::5 {target} udp/53", "vlan20", note), [("in", "pc6")])
+        # Sent by the firewall: its own address tells the interface.
+        self.assertEqual(self.phases("fe80::20 ff02::1 udp/53"), [("out", "")])
+        self.assertEqual(run("fe80::20 fe80::5 udp/53")[0]["phases"][0]["interface"], "vlan20")
+        with self.assertRaisesRegex(rule_tester.RuleTesterError, "exists on every interface"):
+            run("fe80::2 fe80::5 udp/53", rules=SAMPLE.replace("fe80::20%", "fe80::2%"))
+
+    def test_ipv4_multicast_is_not_forwarded(self):
+        self.phases("10.1.20.11 224.0.0.251 udp/5353", "", "224.0.0.251 is a multicast address")
+
+    def phases(self, args, interface="", note=""):
+        """Direction and label of the deciding rule; the last note has to contain the text."""
+        result, = run(args, interface=interface)
+        self.assertIn(note, " ".join(result["notes"]))
+        self.assertEqual(bool(note), "does not forward" in " ".join(result["notes"]))
+        return [(phase["direction"], phase["rule"]["label"] if phase["rule"] else "")
+                for phase in result["phases"]]
 
     def check_rule(self, args, rule, *expected, rules=SAMPLE):
         """Compare the explanations for the rule to test in all phases."""

@@ -2,7 +2,7 @@
 scrub in all fragment reassemble
 block drop in log on ! vlan40 inet from 10.1.40.0/24 to any
 block drop in log inet all label "deny" ridentifier 1
-block drop in log quick inet6 all label "noipv6"
+block drop in log quick inet6 proto tcp from any to any port = 9999 label "port9999"
 pass out log inet all flags S/SA keep state allow-opts label "outany"
 block drop in log quick inet proto tcp from <sshlockout> to (self) port = 22 label "lockout"
 anchor "captiveportal_*" all
@@ -32,6 +32,15 @@ pass in quick on igb0 inet proto tcp from any to 203.0.113.11 port = 443 flags S
 pass in quick on igb0 inet proto tcp from any to 10.1.40.21 flags S/SA keep state label "onetoone"
 pass in quick on igb0 inet proto tcp from any to 10.1.40.31 flags S/SA keep state label "firstofpool"
 block drop out quick on igb0 inet from 10.1.40.77 to any label "outblock"
+pass in quick on vlan20 inet6 from (vlan20:network) to any flags S/SA keep state label "pc6"
+pass in quick on vlan20 inet6 from fe80::/10 to any flags S/SA keep state label "pc6"
+pass in quick on igb0 inet6 proto tcp from any to 2001:db8:20::11 port = 443 flags S/SA keep state label "web6"
+pass in quick on igb0 inet6 proto tcp from any to <hosts6> port = 22 flags S/SA keep state label "ssh6"
+pass in quick on igb0 inet6 proto tcp from any to fd00:40::11 port = 443 flags S/SA keep state label "forwarded6"
+pass in quick on vlan40 inet6 from fd00::/16 to any flags S/SA keep state label "private6"
+pass in quick on vlan20 inet6 proto ipv6-icmp all icmp6-type neighbrsol keep state label "neighbor6"
+pass in quick on igb0 inet6 proto ipv6-icmp from any to 2001:db8:20::11 icmp6-type echoreq keep state label "ping6"
+block drop in log inet6 all label "deny6"
 ##NAT
 no nat proto carp all
 nat on igb0 inet from 10.1.40.0/24 to any -> (igb0:0) port 1024:65535
@@ -46,6 +55,9 @@ rdr on vlan20 inet proto tcp from any to 203.0.113.15 port = 443 -> 10.1.20.10
 rdr on igb0 inet proto tcp from any to 203.0.113.16 port = 443 -> <empty>
 binat on igb0 inet from 10.1.40.21 to any -> 203.0.113.21
 binat on igb0 inet from 10.1.30.0/24 to any -> 203.0.114.0/24
+rdr on igb0 inet6 proto tcp from any to 2001:db8:f::2 port = 443 -> fd00:40::11
+nat on igb0 inet6 from fd00:40::/64 to any -> (igb0:0) port 1024:65535
+binat on igb0 inet6 from fd00:41::/64 to any -> 2001:db8:41::/64
 ##NATDESCRIPTIONS
 rdr on igb0 inet proto tcp from any to 203.0.113.10 port = 443 -> 10.1.40.10 port 8443 # Web # server
 ##DESCRIPTIONS
@@ -58,12 +70,16 @@ web|host|1|1
 igb0: flags=8863<UP,BROADCAST> metric 0 mtu 1500
 	description: WAN (wan)
 	inet 203.0.113.2 netmask 0xffffff00 broadcast 203.0.113.255
+	inet6 fe80::2%igb0 prefixlen 64 scopeid 0x1
+	inet6 2001:db8:f::2 prefixlen 64
 vlan10: flags=8863<UP> metric 0 mtu 1500
 	description: IOT (opt1)
 	inet 10.1.10.200 netmask 0xffffff00 broadcast 10.1.10.255
 	groups: vlan LOCALNETS
 vlan20: flags=8863<UP> metric 0 mtu 1500
 	inet 10.1.20.200 netmask 0xffffff00 broadcast 10.1.20.255
+	inet6 fe80::20%vlan20 prefixlen 64 scopeid 0x8
+	inet6 2001:db8:20::1 prefixlen 64
 	groups: vlan LOCALNETS
 vlan40: flags=8863<UP> metric 0 mtu 1500
 	description: SERVER (opt3)
@@ -80,6 +96,17 @@ default            203.0.113.1        UGS         3   1500       igb0
 10.1.10.200     link#4             UHS         5  16384        lo0
 10.1.20.0/24    link#6             U           6   1500     vlan20
 10.1.40.0/24    link#7             U           7   1500     vlan40
+
+Internet6:
+Destination        Gateway            Flags   Nhop#    Mtu      Netif Expire
+default            2001:db8:f::1      UGS         3   1500       igb0
+2001:db8:f::/64    link#1             U           4   1500       igb0
+2001:db8:20::/64   link#6             U           6   1500     vlan20
+fd00:40::/64       link#7             U           7   1500     vlan40
+fd00:41::/64       link#7             U           7   1500     vlan40
+fe80::%igb0/64     link#1             U           8   1500       igb0
+fe80::%vlan20/64   link#6             U           9   1500     vlan20
+fe80::%vlan40/64   link#7             U          10   1500     vlan40
 ##TABLE web
    10.1.10.30
 ##TABLE private
@@ -92,5 +119,8 @@ default            203.0.113.1        UGS         3   1500       igb0
 ##TABLE pool
    10.1.40.31
    10.1.40.32
+##TABLE hosts6
+   2001:db8:20::/120
+   !2001:db8:20::66
 ##TABLE sshlockout
 ##END

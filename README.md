@@ -43,7 +43,8 @@ pkg delete os-ruletester
 - **This is an experiment, written by an AI** (Claude), without an independent code review. Use it to find mistakes, not as proof that your network is secure.
 - **It is made for OPNsense 26.7** and only tested there (amd64). On other versions it shows a warning. If it finds a rule it does not understand, it says "uncertain" instead of guessing.
 - It tests the first packet of a new connection. Existing connections and anchors, such as the captive portal, are not considered.
-- Incoming one-to-one NAT, address pools, reflection, ESP and GRE were only tested with made-up rules, NPTv6 and most IPv6 cases not at all.
+- Incoming one-to-one NAT, address pools, reflection, ESP, GRE and IPv6 (including NPTv6) were only tested with made-up rules, not compared with real traffic.
+- For a link-local source address (`fe80::`), select the incoming interface, because these addresses exist on every interface.
 - **System > Firmware > Plugins** lists the plugin as "orphaned". That is correct and harmless: it doesn't come from an OPNsense repository, so OPNsense offers no updates for it.
 - Users other than administrators need the privilege "Diagnostics: Firewall rule tester".
 

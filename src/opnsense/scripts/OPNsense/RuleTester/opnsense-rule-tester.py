@@ -69,6 +69,10 @@ def parse_network(text):
     return ipaddress.ip_network(f"{address}/{prefix}" if prefix else address, strict=False)
 
 
+def is_ipv6_link_local(ip):
+    return ip.version == 6 and ip.is_link_local
+
+
 class Firewall:
     def __init__(self, text):
         sections, tables, current = {}, {}, None
@@ -234,7 +238,9 @@ class Firewall:
             raise Unknown(f"interface {name} does not exist")
         result = []
         for interface in interfaces:
-            addresses = [a for a in interface.addresses if a.version == version]
+            # As in pf, "network" and "0" leave out the link-local addresses of IPv6.
+            addresses = [a for a in interface.addresses if a.version == version
+                         and not (modifiers and is_ipv6_link_local(a.ip))]
             result += addresses[:1] if "0" in modifiers else addresses
         return result
 
@@ -832,9 +838,28 @@ def _endpoint(packet):
     return f"{host}:{packet.target_port}"
 
 
-def find_route(firewall, target):
+def explain_not_forwarded(packet):
+    """The reason if a router never forwards this packet, otherwise None."""
+    if packet.target.is_multicast:
+        return f"{packet.target} is a multicast address"
+    for ip in (packet.source, packet.target):
+        if is_ipv6_link_local(ip):
+            return f"{ip} is a link-local address, which is only valid in its own network"
+    return None
+
+
+def find_route(firewall, target, source=None):
+    """The outgoing interface, None for the firewall itself. Give the source if it is the firewall."""
     if firewall.is_local(target):
         return None
+    if target.is_multicast or is_ipv6_link_local(target):
+        # These addresses exist on every interface: the route says nothing.
+        interfaces = [i.name for i in firewall.interfaces.values()
+                      if any(a.ip == source for a in i.addresses)]
+        if len(interfaces) != 1:
+            raise RuleTesterError(f"{target} exists on every interface, and {source} does not tell "
+                                  "which one is used")
+        return interfaces[0]
     interface = firewall.route(target)
     if not interface:
         raise RuleTesterError(f"no route to {target}")
@@ -845,6 +870,9 @@ def simulate(firewall, packet, in_interface):
     phases, notes = [], []
     same_interface = redirected = False
     if in_interface or not firewall.is_local(packet.source):
+        if not in_interface and is_ipv6_link_local(packet.source):
+            raise RuleTesterError(f"{packet.source} is a link-local address, which exists on every "
+                                  "interface; select the incoming interface")
         in_interface = in_interface or firewall.route(packet.source)
         if not in_interface:
             raise RuleTesterError(f"no route to {packet.source}; select the incoming interface")
@@ -852,7 +880,10 @@ def simulate(firewall, packet, in_interface):
         incoming = phases[0]
         redirected = incoming.translated != packet
         packet = incoming.translated  # routing uses the translated destination
-        out_interface = find_route(firewall, packet.target)
+        not_forwarded = explain_not_forwarded(packet)
+        if not_forwarded and not firewall.is_local(packet.target):
+            notes.append(f"The firewall does not forward this packet: {not_forwarded}.")
+        out_interface = None if not_forwarded else find_route(firewall, packet.target)
         same_interface = in_interface == out_interface
         if same_interface and not redirected:
             notes.append("Source and destination are behind the same interface; hosts in one "
@@ -870,7 +901,7 @@ def simulate(firewall, packet, in_interface):
                          f"({firewall.interface_name(out_interface)}) is ignored.")
             out_interface = rule.gateway_interface
     else:
-        out_interface = find_route(firewall, packet.target)
+        out_interface = find_route(firewall, packet.target, packet.source)
     if out_interface and not (phases and phases[0].action == "block"):
         phases.append(run_phase(firewall, packet, "out", out_interface))
         if same_interface and redirected and phases[-1].translated.source == packet.source:
