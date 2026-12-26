@@ -5,6 +5,7 @@ namespace OPNsense\RuleTester\Api;
 use OPNsense\Base\ApiControllerBase;
 use OPNsense\Core\Backend;
 use OPNsense\Core\Config;
+use OPNsense\Firewall\Alias;
 use OPNsense\Firewall\Filter;
 
 class ServiceController extends ApiControllerBase
@@ -17,7 +18,116 @@ class ServiceController extends ApiControllerBase
      */
     public function optionsAction()
     {
-        return ['interfaces' => $this->interfaces(), 'rules' => array_values($this->rules())];
+        return [
+            'interfaces' => $this->interfaces(),
+            'rules' => array_values($this->rules()),
+            'aliases' => $this->aliases(),
+        ];
+    }
+
+    /**
+     * Networks and ranges are left out, they can't be tested as such. Nested aliases are left out on purpose:
+     * the same host would be listed again for each group.
+     * @return array the single addresses, host names and ports in aliases, aliases with one entry first
+     */
+    private function aliases()
+    {
+        $aliases = iterator_to_array((new Alias())->aliases->alias->iterateItems());
+        $names = array_map(fn($alias) => (string)$alias->name, $aliases);
+        $result = ['address' => [], 'port' => []];
+        foreach ($aliases as $alias) {
+            $kind = ['host' => 'address', 'port' => 'port'][(string)$alias->type] ?? null;
+            if ($kind === null) {
+                continue;
+            }
+            $values = preg_split('/\s+/', (string)$alias->content, -1, PREG_SPLIT_NO_EMPTY);
+            foreach (array_diff($values, $names) as $value) {
+                $isValid = $kind === 'port'
+                    ? $this->isPort($value)
+                    : $this->isAddress($value) || $this->isHostName($value);
+                if ($isValid) {
+                    $result[$kind][] = [
+                        'name' => (string)$alias->name,
+                        'description' => (string)$alias->description,
+                        'value' => $value,
+                        'single' => count($values) === 1,
+                    ];
+                }
+            }
+        }
+        foreach ($result as &$entries) {
+            usort($entries, fn($a, $b) => $b['single'] <=> $a['single'] ?: strnatcasecmp($a['name'], $b['name']));
+        }
+        return $result;
+    }
+
+    private function isAddress($value)
+    {
+        return filter_var($value, FILTER_VALIDATE_IP) !== false;
+    }
+
+    private function isHostName($value)
+    {
+        // The resolver reads a number at the end as an incomplete address: "10.1" is 10.0.0.1.
+        return filter_var($value, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) !== false
+            && !preg_match('/(^|\.)(\d+|0x[0-9a-f]*)\.?$/i', $value);
+    }
+
+    /**
+     * Replace host names by an address, as the firewall itself resolves them.
+     * @return array host name => all its addresses of the IP version in use
+     */
+    private function resolveHostNames(&$input, &$errors)
+    {
+        $found = [];
+        foreach (['source', 'destination'] as $name) {
+            if ($this->isAddress($input[$name])) {
+                $addresses = [$input[$name]];
+            } elseif ($this->isHostName($input[$name])) {
+                $addresses = [];
+                $hints = ['ai_socktype' => SOCK_STREAM];
+                foreach (@socket_addrinfo_lookup($input[$name], null, $hints) ?: [] as $info) {
+                    $address = socket_addrinfo_explain($info)['ai_addr'];
+                    $addresses[] = $address['sin_addr'] ?? $address['sin6_addr'];
+                }
+                if (empty($addresses)) {
+                    $errors[$name] = gettext('The firewall can\'t resolve this host name.');
+                }
+            } else {
+                $errors[$name] = gettext('Enter an IP address or host name, or select an alias.');
+                $addresses = [];
+            }
+            // DNS servers change the order with each answer. Sort, so that a repeated test uses the same address.
+            $addresses = array_unique($addresses);
+            sort($addresses, SORT_NATURAL);
+            $isIPv6 = fn($address) => str_contains($address, ':');
+            $found[$name] = [
+                'IPv4' => array_values(array_filter($addresses, fn($address) => !$isIPv6($address))),
+                'IPv6' => array_values(array_filter($addresses, $isIPv6)),
+            ];
+        }
+        if (isset($errors['source']) || isset($errors['destination'])) {
+            return [];
+        }
+        foreach (['IPv4', 'IPv6'] as $version) {
+            if ($found['source'][$version] && $found['destination'][$version]) {
+                $resolved = [];
+                foreach ($found as $name => $addresses) {
+                    if (!$this->isAddress($input[$name])) {
+                        $resolved[$input[$name]] = $addresses[$version];
+                        $input[$name] = $addresses[$version][0];
+                    }
+                }
+                return $resolved;
+            }
+        }
+        $errors['destination'] = gettext('Source and destination must use the same IP version.');
+        return [];
+    }
+
+    private function isPort($value)
+    {
+        return ctype_digit($value) && strlen($value) <= 5 && $value >= 1 && $value <= 65535;
     }
 
     /**
@@ -103,6 +213,7 @@ class ServiceController extends ApiControllerBase
         }
 
         $errors = $this->validate($input);
+        $resolved = $this->resolveHostNames($input, $errors);
         if (!empty($errors)) {
             return ['validations' => $errors];
         }
@@ -127,6 +238,10 @@ class ServiceController extends ApiControllerBase
             $result['rule_problem'] = $this->rules()[$input['rule']]['enabled']
                 ? gettext('The rule to test is not loaded on the firewall. Apply the changes of the firewall rules and test again.')
                 : gettext('The rule to test is disabled, so it has no effect.');
+        }
+        $result['resolved'] = [];
+        foreach ($resolved as $host => $addresses) {
+            $result['resolved'][] = ['host' => $host, 'addresses' => $addresses];
         }
         return $this->addRulePages($result);
     }
@@ -171,24 +286,15 @@ class ServiceController extends ApiControllerBase
     private function validate($input)
     {
         $errors = [];
-        $isPort = fn($value) => ctype_digit($value) && strlen($value) <= 5 && $value >= 1 && $value <= 65535;
-        foreach (['source', 'destination'] as $name) {
-            if (filter_var($input[$name], FILTER_VALIDATE_IP) === false) {
-                $errors[$name] = gettext('Enter an IP address.');
-            }
-        }
-        if (empty($errors) && str_contains($input['source'], ':') != str_contains($input['destination'], ':')) {
-            $errors['destination'] = gettext('Source and destination must use the same IP version.');
-        }
         if (in_array($input['protocol'], self::PROTOCOLS_WITH_PORT, true)) {
-            if (!$isPort($input['port'])) {
-                $errors['port'] = gettext('Enter a port between 1 and 65535.');
+            if (!$this->isPort($input['port'])) {
+                $errors['port'] = gettext('Enter a port between 1 and 65535 or select an alias.');
             }
         } elseif (!in_array($input['protocol'], self::PROTOCOLS_WITHOUT_PORT, true)) {
             $errors['protocol'] = gettext('Select a protocol.');
         }
-        if ($input['source_port'] !== '' && !$isPort($input['source_port'])) {
-            $errors['source_port'] = gettext('Enter a port between 1 and 65535.');
+        if ($input['source_port'] !== '' && !$this->isPort($input['source_port'])) {
+            $errors['source_port'] = gettext('Enter a port between 1 and 65535 or select an alias.');
         }
         if ($input['interface'] !== '' && !isset($this->interfaces()[$input['interface']])) {
             $errors['interface'] = gettext('Unknown interface.');

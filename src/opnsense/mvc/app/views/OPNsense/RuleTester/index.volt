@@ -4,6 +4,8 @@
     #ruletester_form .help-block:empty { display: none; }
     #ruletester_form .suggestions { position: relative; }
     #ruletester_form .suggestions .dropdown-menu { max-height: 300px; overflow-y: auto; }
+    #ruletester_form .suggestions .dropdown-menu li a small { margin-left: 8px; }
+    #ruletester_form .alias:empty { display: none; }
     /* Long rule names must not make the page wider. */
     #ruletester_form .bootstrap-select .dropdown-menu { max-width: max(100%, min(700px, 100vw - 300px)); }
     #ruletester_form .bootstrap-select .dropdown-menu li a { overflow: hidden; text-overflow: ellipsis; }
@@ -11,6 +13,8 @@
     #ruletester_result table { table-layout: fixed; }
     #ruletester_result col.kind { width: 110px; }
     #ruletester_result col.action { width: 95px; }
+    #ruletester_result .resolved { padding: 8px 8px 0; word-break: break-word; }
+    #ruletester_result .resolved small { margin-left: 8px; }
     #ruletester_result .service { margin: 0; padding: 15px 8px 5px; }
     #ruletester_result .connection { float: right; font-weight: normal; }
     #ruletester_result td .label { display: inline-block; width: 75px; padding-left: 0; padding-right: 0; text-align: center; }
@@ -26,6 +30,10 @@ $(document).ready(function () {
     const historySize = 15;
     // Field => suggestion list; both address fields share one.
     const historyLists = {source: 'address', destination: 'address', port: 'port', source_port: 'source_port'};
+    // Field => kind of alias that can be selected
+    const aliasKinds = {source: 'address', destination: 'address', port: 'port', source_port: 'port'};
+    const maxSuggestions = 100;
+    let aliases = {address: [], port: []};
     const colors = {PASS: 'success', BLOCK: 'danger', UNCERTAIN: 'warning', pass: 'success', block: 'danger'};
 
     function badge(text, color = colors[text]) {
@@ -103,8 +111,15 @@ $(document).ready(function () {
 
     const arrow = text => text.replace('->', '\u2192');
 
-    function showResults(results, ruleProblem) {
+    function showResults(results, ruleProblem, resolved) {
         $('#ruletester_result').empty();
+        resolved.forEach(function (entry) {
+            const [address, ...others] = entry.addresses;
+            $('#ruletester_result').append($('<div class="resolved"/>').append(
+                $('<span/>').text(entry.host + ' \u2192 ' + address),
+                others.length ? $('<small class="text-muted"/>').text(
+                    "{{ lang._('not tested: %s') }}".replace('%s', others.join(', '))) : ''));
+        });
         // The same for all results, as they concern the loaded rules
         const warnings = (ruleProblem ? [ruleProblem] : []).concat(results[0].warnings);
         if (warnings.length) {
@@ -179,6 +194,7 @@ $(document).ready(function () {
                         + (rule.enabled ? '' : ", {{ lang._('disabled') }}") + ')'))));
             }
         });
+        aliases = data.aliases || aliases;
         restoreFields();
     });
 
@@ -202,28 +218,63 @@ $(document).ready(function () {
         localStorage.setItem(historyKey, JSON.stringify(history));
     }
 
+    // The alias that stands for an address, host name or port, preferably one with this single entry
+    function findAlias(name, value) {
+        return aliases[aliasKinds[name]].find(alias => alias.value === value);
+    }
+
+    // Accept the typed name of an alias too, if it has a single entry.
+    function replaceAliasName(name) {
+        const field = $('#ruletester_' + name);
+        const text = field.val().trim().toLowerCase();
+        const alias = aliases[aliasKinds[name]].find(alias => alias.single && alias.name.toLowerCase() === text);
+        if (alias) {
+            field.val(alias.value).trigger('change');
+        }
+    }
+
     // Suggestions as a Bootstrap menu: the native <datalist> does not follow the theme.
     $.each(historyLists, function (name, list) {
         const field = $('#ruletester_' + name);
         const menu = $('<ul class="dropdown-menu"/>');
-        field.wrap('<div class="suggestions"/>').after(menu);
+        field.wrap('<div class="suggestions"/>').after(menu, $('<small class="alias text-muted"/>'));
+
+        function section(title, entries) {
+            return entries.length ? [$('<li class="dropdown-header"/>').text(title)].concat(entries.map(entry =>
+                $('<li/>').data('value', entry.value).append($('<a href="#" tabindex="-1"/>').append(
+                    $('<span/>').text(entry.name || entry.value),
+                    entry.name ? $('<small class="text-muted"/>').text(
+                        [entry.value, entry.description].filter(Boolean).join(', ')) : '')))) : [];
+        }
 
         function open(filter) {
-            const values = (loadHistory()[list] || []).filter(value => value.includes(filter) && value !== filter);
-            menu.empty().append(values.map(value => $('<li/>').append($('<a href="#" tabindex="-1"/>').text(value))));
-            menu.css('min-width', field.outerWidth()).toggle(values.length > 0);
+            const search = filter.toLowerCase();
+            const matches = entry => entry.value !== filter && [entry.value, entry.name, entry.description]
+                .some(text => (text || '').toLowerCase().includes(search));
+            const recent = (loadHistory()[list] || []).map(value => findAlias(name, value) || {value: value}).filter(matches);
+            const found = aliases[aliasKinds[name]].filter(matches);
+            const items = section("{{ lang._('Recent') }}", recent)
+                .concat(section("{{ lang._('Aliases') }}", found.slice(0, maxSuggestions)));
+            if (found.length > maxSuggestions) {
+                items.push($('<li class="dropdown-header"/>').text("{{ lang._('Type to find more aliases') }}"));
+            }
+            menu.empty().append(items);
+            menu.css('min-width', field.outerWidth()).toggle(items.length > 0).scrollTop(0);
         }
 
         function choose(item) {
-            field.val(item.text()).trigger('change');
+            field.val(item.data('value')).trigger('change');
             menu.hide();
         }
 
         field.on('focus click', () => open(''));
         field.on('input', () => open(field.val().trim()));
-        field.on('blur', () => menu.hide());
+        field.on('blur', function () {
+            menu.hide();
+            replaceAliasName(name);
+        });
         field.on('keydown', function (event) {
-            const items = menu.is(':visible') ? menu.children() : $();
+            const items = menu.is(':visible') ? menu.children(':not(.dropdown-header)') : $();
             const active = items.filter('.active');
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                 event.preventDefault();
@@ -233,7 +284,7 @@ $(document).ready(function () {
                 }
                 const step = event.key === 'ArrowDown' ? 1 : -1;
                 const next = active.length ? items.index(active) + step : (step > 0 ? 0 : items.length - 1);
-                items.removeClass('active').eq(next % items.length).addClass('active');
+                items.removeClass('active').eq(next % items.length).addClass('active')[0].scrollIntoView({block: 'nearest'});
             } else if (event.key === 'Enter' && active.length) {
                 event.preventDefault();
                 choose(active);
@@ -244,7 +295,9 @@ $(document).ready(function () {
         // mousedown comes before the blur that closes the menu
         menu.on('mousedown', 'li', function (event) {
             event.preventDefault();
-            choose($(this));
+            if (!$(this).is('.dropdown-header')) {
+                choose($(this));
+            }
         }).on('click', 'a', event => event.preventDefault());
     });
 
@@ -264,18 +317,23 @@ $(document).ready(function () {
             }
         });
         $(selects).selectpicker('refresh');
-        togglePorts();
+        updateForm();
     }
 
-    function togglePorts() {
+    function updateForm() {
         $('.ruletester_ports').toggle(!withoutPort.includes($('#ruletester_protocol').val()));
+        Object.keys(aliasKinds).forEach(function (name) {
+            const field = $('#ruletester_' + name);
+            const alias = findAlias(name, field.val().trim());
+            field.siblings('.alias').text(alias ? "{{ lang._('Alias: %s') }}".replace('%s', () => alias.name) : '');
+        });
     }
 
     $('#ruletester_form').on('input change', function () {
         const values = {};
         fields.forEach(name => values[name] = $('#ruletester_' + name).val());
         sessionStorage.setItem(storageKey, JSON.stringify(values));
-        togglePorts();
+        updateForm();
     });
 
     function clearErrors() {
@@ -286,7 +344,7 @@ $(document).ready(function () {
         $('#ruletester_form')[0].reset();
         $(selects).selectpicker('refresh');
         sessionStorage.removeItem(storageKey);
-        togglePorts();
+        updateForm();
         clearErrors();
         $('#ruletester_box').hide();
         $('#ruletester_source').focus();
@@ -294,6 +352,7 @@ $(document).ready(function () {
 
     $('#ruletester_form').submit(function (event) {
         event.preventDefault();
+        Object.keys(aliasKinds).forEach(replaceAliasName);
         const data = {};
         fields.forEach(name => data[name] = $('#ruletester_' + name).val());
         if (withoutPort.includes(data.protocol)) {
@@ -309,7 +368,7 @@ $(document).ready(function () {
             $('#ruletester_progress').removeClass('fa fa-spinner fa-pulse');
             if (status === 'success' && response.results) {
                 addToHistory(data);
-                showResults(response.results, response.rule_problem);
+                showResults(response.results, response.rule_problem, response.resolved || []);
             } else if (response && response.validations) {
                 $.each(response.validations, function (name, text) {
                     $('#ruletester_' + name + '_error').text(text).closest('tr').addClass('has-error');
@@ -323,7 +382,7 @@ $(document).ready(function () {
 </script>
 
 <p class="__mb">
-    {{ lang._('Shows which loaded rule passes or blocks a new connection, and which rules only just fail to match. No packet is sent. Existing states are not considered.') }}
+    {{ lang._('Shows which loaded rule passes or blocks a new connection, and which rules only just fail to match. No packet is sent, except to resolve host names. Existing states are not considered.') }}
 </p>
 
 <div class="content-box __mb">
